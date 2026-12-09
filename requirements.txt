@@ -4,3 +4,5 @@ sqlalchemy==2.0.36
 pydantic==2.10.0
 python-multipart==0.0.12
 aiofiles==24.1.0
+pillow==11.0.0
+segno==1.6.6

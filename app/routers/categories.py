@@ -50,7 +50,7 @@ def associate_category(data: BulkCategoryAssociate, db: Session = Depends(get_db
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
         
-    items = db.query(Item).filter(Item.id.in_(data.item_ids)).all()
+    items = db.query(Item).filter(Item.id.in_(data.item_ids), Item.deleted_at.is_(None)).all()
     for item in items:
         item.category_id = cat.id
     db.commit()

@@ -7,11 +7,12 @@
   <meta name="description" content="Self-hosted home inventory system to track and organize items by location." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="stylesheet" href="/static/css/style.css?v=3" />
+  <script>try{var t=localStorage.getItem("homeasset_theme");if(t&&t!=="indigo")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
   <!-- PWA Requirements -->
   <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
   <meta name="theme-color" content="#6366f1" />
-  <link rel="apple-touch-icon" href="/static/img/logo.png">
+  <link rel="apple-touch-icon" href="/static/img/icon-192.png">
 </head>
 <body>
 
@@ -62,13 +63,6 @@
              oninput="onQuickSearch(this.value)" />
     </div>
     <div class="topbar-right">
-      <select id="theme-selector" onchange="changeTheme(this.value)" class="theme-dropdown">
-        <option value="indigo">Indigo (Default)</option>
-        <option value="emerald">Emerald</option>
-        <option value="rose">Rose</option>
-        <option value="amber">Amber</option>
-        <option value="ocean">Ocean</option>
-      </select>
       <button class="btn btn-primary" id="btn-add-item" onclick="openAddItemModal()">+ Add Item</button>
     </div>
   </header>
@@ -88,8 +82,8 @@
 <!-- ── Toasts ─────────────────────────────────────────────────────────────────── -->
 <div class="toast-container" id="toast-container"></div>
 
-<script src="/static/js/app.js?v=2"></script>
-<script src="/static/js/views.js?v=2"></script>
+<script src="/static/js/app.js?v=3"></script>
+<script src="/static/js/views.js?v=3"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

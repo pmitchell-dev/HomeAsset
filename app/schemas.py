@@ -167,6 +167,7 @@ class ItemSummary(BaseModel):
     description: Optional[str] = None
     quantity: int
     image_path: Optional[str] = None
+    thumb_path: Optional[str] = None
     location_id: Optional[int] = None
     category_id: Optional[int] = None
     created_at: datetime
@@ -188,6 +189,37 @@ class ItemDetail(ItemSummary):
     model_config = ConfigDict(from_attributes=True)
 
 
+class BulkItemIds(BaseModel):
+    item_ids: List[int]
+
+class BulkMove(BaseModel):
+    item_ids: List[int]
+    location_id: Optional[int] = None
+
+
+# ── Trash ─────────────────────────────────────────────────────────────────────
+
+class TrashedItem(BaseModel):
+    id: int
+    name: str
+    thumb_path: Optional[str] = None
+    deleted_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+class TrashedDocument(BaseModel):
+    id: int
+    item_id: int
+    item_name: str
+    original_filename: str
+    size: Optional[int] = None
+    deleted_at: datetime
+
+class TrashResponse(BaseModel):
+    retention_days: int
+    items: List[TrashedItem]
+    documents: List[TrashedDocument]
+
+
 # ── Stats ─────────────────────────────────────────────────────────────────────
 
 class StatsResponse(BaseModel):
@@ -195,6 +227,7 @@ class StatsResponse(BaseModel):
     total_locations: int
     total_categories: int
     total_tags: int
+    trash_count: int = 0
 
 
 # ── AI Autofill ───────────────────────────────────────────────────────────────

@@ -33,7 +33,16 @@ Every item supports:
 - **Quantity, Purchase Price, Purchase Date, Serial Number, Model Number**
 
 ### 🔍 Powerful Search
-Full-text search across name, description, serial number, model number, and notes. Filter simultaneously by tags, location, and category.
+Every word you type must match somewhere: name, description, serial/model number, notes, tags, category, custom fields, or location (searching "garage" also finds items on shelves inside the garage). Filter by tags, location, and category.
+
+### 🛟 Safe Deletes, Trash & Snapshots
+- Deleting an item or document moves it to the **Trash** (Settings → Trash) for 30 days, with an **Undo** button right after.
+- A location can't be deleted while it has sub-locations; its items move up to the parent.
+- **Snapshots** of the database are taken daily, on every restart, and before a wipe, CSV import, or restore. Restore or download them from Settings → Data Management.
+
+### ☑️ Bulk Actions & QR Labels
+- **Select** on All Items or a location to move, re-categorize, or trash many items at once.
+- **QR Labels** on a location prints stickers for it and everything inside; scanning one opens that location.
 
 ### ⚙️ Settings Panel
 Two-panel settings interface to manage Categories, Tags, and Data Export — all without a page reload.
@@ -133,9 +142,12 @@ services:
 **To change the port**, update `7745:7745` to `<your-port>:7745`.
 
 ### Backup
-Your entire dataset lives in `./data/`. Copy this folder to back everything up:
+Your entire dataset lives in `./data/` (database, `uploads/`, `documents/`, `snapshots/`).
+The database runs in SQLite WAL mode, so don't copy `homeasset.db` while the app is running;
+use a snapshot instead (Settings → Data Management → Take snapshot now, then download it),
+or stop the container before copying the folder:
 ```bash
-cp -r ./data ./data_backup_$(date +%Y%m%d)
+docker compose stop && cp -r ./data ./data_backup_$(date +%Y%m%d) && docker compose start
 ```
 
 ### Reset / Fresh Start

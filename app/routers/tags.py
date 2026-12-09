@@ -70,7 +70,7 @@ def delete_tags_bulk(data: BulkTagDelete, db: Session = Depends(get_db)):
 
 @router.post("/associate")
 def associate_tags(data: BulkTagAssociate, db: Session = Depends(get_db)):
-    items = db.query(Item).filter(Item.id.in_(data.item_ids)).all()
+    items = db.query(Item).filter(Item.id.in_(data.item_ids), Item.deleted_at.is_(None)).all()
     tags = db.query(Tag).filter(Tag.id.in_(data.tag_ids)).all()
     for item in items:
         existing_tag_ids = {t.id for t in item.tags}

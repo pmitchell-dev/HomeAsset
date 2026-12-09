@@ -4,6 +4,7 @@
 
 // ── Locations browser ──────────────────────────────────────────────────────
 async function renderLocations() {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
   const tree = await api.get('/locations');
   await refreshShared();
 
@@ -18,6 +19,7 @@ async function renderLocations() {
     ? `<div class="locations-grid">${locCards(tree)}</div>`
     : `<div class="empty-state"><div class="empty-icon">📍</div><div class="empty-title">No locations yet</div><div class="empty-text">Add your first location to start organizing.</div></div>`;
 
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="page-header">
       <div><div class="page-title">📍 Locations</div></div>
@@ -29,6 +31,7 @@ async function renderLocations() {
 }
 
 async function renderLocationDetail(id) {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
   const [loc, items] = await Promise.all([
     api.get(`/locations/${id}`),
     api.get(`/items?location_id=${id}`),
@@ -60,6 +63,7 @@ async function renderLocationDetail(id) {
     ? `<div class="items-grid">${items.map(itemCardHtml).join('')}</div>`
     : `<div class="empty-state"><div class="empty-icon">📦</div><div class="empty-title">No items here</div><div class="empty-text">Add an item to this location.</div></div>`;
 
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="breadcrumb">
       <span class="breadcrumb-item" onclick="navigate('locations')">📍 Locations</span>
@@ -72,6 +76,8 @@ async function renderLocationDetail(id) {
         ${loc.description ? `<div class="page-subtitle">${esc(loc.description)}</div>` : ''}
       </div>
       <div class="page-header-actions">
+        ${items.length ? selectButtonHtml() : ''}
+        <button class="btn btn-ghost btn-sm" onclick="openQrLabels(${id})">🏷️ QR Labels</button>
         <button class="btn btn-ghost btn-sm" onclick="openLocationModal(${id})">✏️ Edit</button>
         <button class="btn btn-ghost btn-sm" onclick="openLocationModal(null,${id})">+ Sub-Location</button>
         <button class="btn btn-primary btn-sm" onclick="openAddItemModal(${id})">+ Add Item</button>
@@ -84,6 +90,7 @@ async function renderLocationDetail(id) {
       </div>
       ${itemsHtml}
     </div>`;
+  renderBulkBar();
 }
 
 async function buildBreadcrumb(id) {
@@ -97,13 +104,21 @@ async function buildBreadcrumb(id) {
 }
 
 // ── Items list ─────────────────────────────────────────────────────────────
-async function renderItems(filters = {}) {
-  await refreshShared();
-  let qs = [];
+const ITEMS_PAGE = 60;
+
+function _itemsQuery(filters, offset) {
+  const qs = [`limit=${ITEMS_PAGE}`, `offset=${offset}`];
   if (filters.location_id) qs.push(`location_id=${filters.location_id}`);
   if (filters.category_id) qs.push(`category_id=${filters.category_id}`);
   if (filters.tag_ids) qs.push(`tag_ids=${filters.tag_ids}`);
-  const items = await api.get('/items' + (qs.length ? '?' + qs.join('&') : ''));
+  return '/items?' + qs.join('&');
+}
+
+async function renderItems(filters = {}) {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
+  await refreshShared();
+  const { data: items, total } = await api.getPage(_itemsQuery(filters, 0));
+  window._itemsLoaded = items.length;
 
   const locOptions = `<option value="">All Locations</option>` +
     locationPathIndented(S.locations).map(l => `<option value="${l.id}" ${filters.location_id==l.id?'selected':''}>${'—'.repeat(l.depth)} ${esc(l.name)}</option>`).join('');
@@ -111,13 +126,16 @@ async function renderItems(filters = {}) {
     S.categories.map(c => `<option value="${c.id}" ${filters.category_id==c.id?'selected':''}>${esc(c.icon||'')} ${esc(c.name)}</option>`).join('');
 
   const itemsHtml = items.length
-    ? `<div class="items-grid">${items.map(itemCardHtml).join('')}</div>`
+    ? `<div class="items-grid" id="items-grid">${items.map(itemCardHtml).join('')}</div>
+       ${_loadMoreHtml(items.length, total, 'loadMoreItems()')}`
     : `<div class="empty-state"><div class="empty-icon">📦</div><div class="empty-title">No items found</div><div class="empty-text">Try adjusting filters or add a new item.</div></div>`;
 
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="page-header">
-      <div><div class="page-title">📦 All Items</div><div class="page-subtitle">${items.length} item${items.length!==1?'s':''}</div></div>
+      <div><div class="page-title">📦 All Items</div><div class="page-subtitle">${total} item${total!==1?'s':''}</div></div>
       <div class="page-header-actions">
+        ${items.length ? selectButtonHtml() : ''}
         <button class="btn btn-primary" onclick="openAddItemModal()">+ Add Item</button>
       </div>
     </div>
@@ -129,24 +147,46 @@ async function renderItems(filters = {}) {
     ${itemsHtml}`;
 
   window._currentFilters = filters;
+  renderBulkBar();
+}
+
+function _loadMoreHtml(shown, total, onclick) {
+  if (shown >= total) return '';
+  return `<div class="load-more" id="load-more">
+    <span>Showing ${shown} of ${total}</span>
+    <button class="btn btn-ghost btn-sm" onclick="${onclick}">Load more</button>
+  </div>`;
+}
+
+async function loadMoreItems() {
+  const btn = document.querySelector('#load-more button'); if (btn) btn.disabled = true;
+  try {
+    const { data, total } = await api.getPage(_itemsQuery(currentFilters(), window._itemsLoaded || 0));
+    window._itemsLoaded = (window._itemsLoaded || 0) + data.length;
+    document.getElementById('items-grid').insertAdjacentHTML('beforeend', data.map(itemCardHtml).join(''));
+    const lm = document.getElementById('load-more');
+    lm.outerHTML = _loadMoreHtml(window._itemsLoaded, total, 'loadMoreItems()') || '<div id="load-more"></div>';
+  } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
 }
 
 function currentFilters() { return window._currentFilters || {}; }
 
 // ── Search ─────────────────────────────────────────────────────────────────
 async function renderSearch(prefill = '') {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
   await refreshShared();
 
   const catChips = S.categories.map(c => `
     <span class="tag-chip" id="cc-${c.id}" onclick="toggleSearchCategory(${c.id})">${esc(c.icon||'')} ${esc(c.name)}</span>`
   ).join('');
 
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="page-header"><div class="page-title">🔍 Search</div></div>
     <div class="search-hero">
       <div class="search-input-wrap">
         <span class="search-icon-big">🔍</span>
-        <input id="search-input-big" class="search-input-big" type="text" placeholder="Search items by name, description, serial number…" autocomplete="off" value="${esc(prefill)}" oninput="doSearch()" />
+        <input id="search-input-big" class="search-input-big" type="text" placeholder="Search name, tag, location, serial, notes…" autocomplete="off" value="${esc(prefill)}" oninput="doSearch()" />
       </div>
       <div class="tag-filter-chips">
         <span class="tag-filter-label">Filter by category:</span>
@@ -189,17 +229,32 @@ function doSearch() {
     let qsParams = [];
     if (q) qsParams.push(`q=${encodeURIComponent(q)}`);
     if (catId) qsParams.push(`category_id=${catId}`);
-    const items = await api.get('/search?' + qsParams.join('&'));
+    window._searchParams = qsParams;
+    const { data: items, total } = await api.getPage('/search?' + qsParams.join('&') + '&limit=60');
+    window._searchLoaded = items.length;
     const el = document.getElementById('search-results');
     if (!el) return;
     el.innerHTML = items.length
-      ? `<div class="section-header"><div class="section-title">${items.length} result${items.length!==1?'s':''}</div></div><div class="items-grid">${items.map(itemCardHtml).join('')}</div>`
+      ? `<div class="section-header"><div class="section-title">${total} result${total!==1?'s':''}</div></div>
+         <div class="items-grid" id="search-grid">${items.map(itemCardHtml).join('')}</div>
+         ${_loadMoreHtml(items.length, total, 'loadMoreSearch()')}`
       : `<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-title">No results</div><div class="empty-text">Try different keywords or categories.</div></div>`;
   }, 250);
 }
 
+async function loadMoreSearch() {
+  const btn = document.querySelector('#load-more button'); if (btn) btn.disabled = true;
+  try {
+    const { data, total } = await api.getPage('/search?' + (window._searchParams || []).join('&') + `&limit=60&offset=${window._searchLoaded || 0}`);
+    window._searchLoaded = (window._searchLoaded || 0) + data.length;
+    document.getElementById('search-grid').insertAdjacentHTML('beforeend', data.map(itemCardHtml).join(''));
+    document.getElementById('load-more').outerHTML = _loadMoreHtml(window._searchLoaded, total, 'loadMoreSearch()') || '<div id="load-more"></div>';
+  } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
+}
+
 // ── Settings ───────────────────────────────────────────────────────────────
 async function renderSettings() {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
   await refreshShared();
   if (!window._settingsSection) window._settingsSection = 'categories';
 
@@ -207,6 +262,8 @@ async function renderSettings() {
     { id: 'categories', icon: '🏷️', label: 'Categories' },
     { id: 'tags',       icon: '🔖', label: 'Tags' },
     { id: 'data',       icon: '💾', label: 'Data Management' },
+    { id: 'trash',      icon: '🗑️', label: 'Trash' },
+    { id: 'appearance', icon: '🎨', label: 'Appearance' },
   ];
 
   const navHtml = navItems.map(s => `
@@ -216,6 +273,7 @@ async function renderSettings() {
       <span>${s.label}</span>
     </div>`).join('');
 
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="page-header"><div class="page-title">⚙️ Settings</div></div>
     <div class="settings-layout">
@@ -227,6 +285,8 @@ async function renderSettings() {
         ${_renderSettingsContent()}
       </div>
     </div>`;
+  if (window._settingsSection === 'trash') loadTrash();
+  if (window._settingsSection === 'data') loadSnapshots();
 }
 
 function selectSettingsSection(id) {
@@ -237,6 +297,8 @@ function selectSettingsSection(id) {
   });
   const panel = document.getElementById('settings-content');
   if (panel) panel.innerHTML = _renderSettingsContent();
+  if (id === 'trash') loadTrash();
+  if (id === 'data') loadSnapshots();
 }
 
 function _renderSettingsContent() {
@@ -305,6 +367,29 @@ function _renderSettingsContent() {
       </div>`;
   }
 
+  if (section === 'trash') {
+    return `
+      <div class="settings-content-title">
+        <span>🗑️ Trash</span>
+        <button class="btn btn-danger btn-sm" id="btn-empty-trash" onclick="emptyTrash()" style="display:none">Empty Trash</button>
+      </div>
+      <div id="trash-content"><div class="loader"><div class="spinner"></div></div></div>`;
+  }
+
+  if (section === 'appearance') {
+    const themes = [['indigo','Indigo (Default)'],['emerald','Emerald'],['rose','Rose'],['amber','Amber'],['ocean','Ocean']];
+    const cur = currentTheme();
+    return `
+      <div class="settings-content-title"><span>🎨 Appearance</span></div>
+      <div class="settings-list">
+        ${themes.map(([v,l]) => `
+          <label class="settings-item" style="cursor:pointer">
+            <input type="radio" name="theme" value="${v}" ${cur===v?'checked':''} onchange="changeTheme('${v}')" style="margin-right:12px">
+            <span class="settings-item-name">${l}</span>
+          </label>`).join('')}
+      </div>`;
+  }
+
   if (section === 'data') {
     return `
       <div class="settings-content-title"><span>💾 Data Management</span></div>
@@ -337,12 +422,23 @@ function _renderSettingsContent() {
         </div>
       </div>
 
+      <div class="settings-card" style="margin-bottom:16px">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-size:15px;font-weight:600;color:var(--text-1);flex:1">🕒 Snapshots</div>
+          <button class="btn btn-ghost btn-sm" onclick="takeSnapshotNow()">Take snapshot now</button>
+        </div>
+        <div style="font-size:13px;color:var(--text-2);line-height:1.6;margin-bottom:12px">
+          Copies of the database saved daily, on every restart, and automatically before a wipe, import or restore. Restoring replaces all items, locations, categories and tags with the copy (a snapshot of the current state is saved first).
+        </div>
+        <div id="snapshot-list"><div class="loader"><div class="spinner"></div></div></div>
+      </div>
+
       <div style="background:var(--bg-elevated);border:1px solid var(--border);border-color:var(--danger);border-radius:var(--radius);padding:24px;display:flex;align-items:flex-start;gap:20px;flex-wrap:wrap">
         <div style="font-size:36px">⚠️</div>
         <div style="flex:1;min-width:200px">
           <div style="font-size:15px;font-weight:600;color:var(--danger);margin-bottom:6px">Wipe Data</div>
           <div style="font-size:13px;color:var(--text-2);line-height:1.7;margin-bottom:16px">
-            This will permanently delete all Items and Tags. Locations and Categories will be preserved.
+            Deletes all Items and Tags. Locations and Categories are kept. A snapshot is saved first, so you can undo this from the list above.
           </div>
           <button class="btn btn-danger" onclick="openWipeConfirmation()">
             🗑️ Wipe All Items
@@ -473,6 +569,7 @@ async function uploadItemImage(id, input) {
 }
 
 async function deleteItemImage(id) {
+  if (!confirm('Remove this photo? The photo file will be deleted.')) return;
   try {
     await api.delete(`/items/${id}/image`);
     toast('Image removed', 'success');
@@ -493,20 +590,32 @@ async function uploadItemDoc(id, input) {
 async function deleteDoc(itemId, docId) {
   try {
     await api.delete(`/items/${itemId}/documents/${docId}`);
-    toast('Document deleted', 'success');
+    toast('Document moved to Trash', 'success', { label: 'Undo', fn: async () => {
+      await api.post(`/items/${itemId}/documents/${docId}/restore`);
+      toast('Document restored', 'success');
+      if (!document.getElementById('modal-overlay').classList.contains('hidden')) await openItemDetail(itemId);
+    }});
     await openItemDetail(itemId);
   } catch(e) { toast(e.message, 'error'); }
 }
 
 async function confirmDeleteItem(id) {
-  if (!confirm('Delete this item? This cannot be undone.')) return;
   try {
     await api.delete(`/items/${id}`);
-    toast('Item deleted', 'success');
     closeModal();
+    toast('Item moved to Trash', 'success', { label: 'Undo', fn: () => restoreItems([id]) });
     await loadSidebarTree();
     navigate(S.route, S.routeParam);
   } catch(e) { toast(e.message, 'error'); }
+}
+
+async function restoreItems(ids) {
+  try {
+    await api.post('/items/bulk-restore', { item_ids: ids });
+    toast(ids.length === 1 ? 'Item restored' : `${ids.length} items restored`, 'success');
+    await loadSidebarTree();
+    navigate(S.route, S.routeParam);
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 // ── Add / Edit Item Modal ──────────────────────────────────────────────────
@@ -595,7 +704,7 @@ function _showItemForm(item, prefillLocId) {
           <div id="item-form-img-placeholder" style="text-align:center;${item?.image_path?'display:none':''}">
             <div style="font-size:28px;margin-bottom:6px">📷</div>
             <div style="color:var(--text-2);font-size:13px">Click to upload a photo</div>
-            <div style="color:var(--text-3);font-size:11px;margin-top:3px">JPG, PNG, WebP</div>
+            <div style="color:var(--text-3);font-size:11px;margin-top:3px">JPG, PNG, WebP · on a phone you can take a photo</div>
           </div>
           <input type="file" id="item-form-img-input" accept="image/*" style="display:none" onchange="previewItemFormImage(this)" />
         </div>
@@ -632,7 +741,7 @@ function _showItemForm(item, prefillLocId) {
       <button class="btn btn-primary" onclick="saveItem(${editing?item.id:'null'})">
         ${editing ? 'Save Changes' : 'Create Item'}
       </button>
-    </div>`, true);
+    </div>`, true, true);
 
   // Restore existing custom field values after render
   if (editing && item.custom_fields) {
@@ -827,6 +936,24 @@ async function imageSrcToBase64(url) {
   }
 }
 
+async function downscaleToDataUrl(src, maxEdge = 1280) {
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = src;
+    await img.decode();
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.naturalWidth * scale);
+    canvas.height = Math.round(img.naturalHeight * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  } catch (e) {
+    console.warn('downscale failed', e);
+    return null;
+  }
+}
+
 async function finishWithAI(editingItemId = null) {
   const btn = document.getElementById('btn-finish-ai');
   if (!btn) return;
@@ -836,22 +963,16 @@ async function finishWithAI(editingItemId = null) {
   btn.innerHTML = `✨ Analyzing...`;
 
   try {
+    // Send a downsized copy: a 1280px JPEG is plenty for the AI and is
+    // ~20x smaller than a phone photo.
     let imageBase64 = null;
     if (window._pendingItemImage) {
-      imageBase64 = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (e) => resolve(e.target.result);
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(window._pendingItemImage);
-      });
+      imageBase64 = await downscaleToDataUrl(URL.createObjectURL(window._pendingItemImage));
     } else {
       const previewImg = document.getElementById('item-form-img-preview');
       if (previewImg && previewImg.src && previewImg.style.display !== 'none') {
-        if (previewImg.src.startsWith('data:image')) {
-          imageBase64 = previewImg.src;
-        } else if (previewImg.src.includes('/uploads/')) {
-          imageBase64 = await imageSrcToBase64(previewImg.src);
-        }
+        imageBase64 = await downscaleToDataUrl(previewImg.src);
+        if (!imageBase64 && previewImg.src.includes('/uploads/')) imageBase64 = await imageSrcToBase64(previewImg.src);
       }
     }
 
@@ -1058,7 +1179,18 @@ async function saveLocation(id) {
 }
 
 async function confirmDeleteLocation(id) {
-  if (!confirm('Delete this location? Items inside will not be deleted but will lose their location.')) return;
+  let loc;
+  try { loc = await api.get(`/locations/${id}`); } catch (e) { toast(e.message, 'error'); return; }
+  if (loc.children.length) {
+    toast(`“${loc.name}” has ${loc.children.length} sub-location(s). Move or delete those first.`, 'error');
+    return;
+  }
+  const parent = S.locations.find(l => l.id === loc.parent_id);
+  const where = parent ? `moved to “${parent.name}”` : 'left with no location';
+  const msg = loc.item_count
+    ? `Delete “${loc.name}”? Its ${loc.item_count} item(s) will be ${where}.`
+    : `Delete “${loc.name}”?`;
+  if (!confirm(msg)) return;
   try {
     await api.delete(`/locations/${id}`);
     toast('Location deleted', 'success');
@@ -1410,7 +1542,7 @@ async function importCsvData(input) {
   document.getElementById('settings-content').innerHTML = '<div class="loader"><div class="spinner"></div> Importing...</div>';
   try {
     const res = await api.upload('/items/import', fd);
-    toast(`Successfully imported ${res.imported_count} item(s)!`, 'success');
+    toast(`Imported ${res.imported_count} item(s). A snapshot from before the import was saved.`, 'success');
     await refreshShared();
     selectSettingsSection('data');
   } catch(e) {
@@ -1427,7 +1559,7 @@ function openWipeConfirmation() {
     </div>
     <div class="modal-body">
       <p style="color:var(--text-1);font-weight:500">Are you absolutely sure?</p>
-      <p style="color:var(--text-2);font-size:13px;margin:12px 0;">This will permanently delete all items and tags from your inventory. This action cannot be undone.</p>
+      <p style="color:var(--text-2);font-size:13px;margin:12px 0;">This deletes all items and tags. A snapshot is saved first; to undo, restore it from Settings → Data Management → Snapshots.</p>
       <div class="form-group" style="margin-top:20px;">
         <label class="form-label" style="color:var(--danger)">Type "WIPE" to confirm</label>
         <input type="text" id="wipe-confirm-input" class="form-input" placeholder="WIPE" autocomplete="off" oninput="document.getElementById('btn-wipe-confirm').disabled = (this.value !== 'WIPE');" />
@@ -1444,12 +1576,291 @@ async function submitWipeData() {
   closeModal();
   document.getElementById('settings-content').innerHTML = '<div class="loader"><div class="spinner"></div> Wiping Data...</div>';
   try {
-    await api.delete('/items/wipe');
-    toast('Data successfully wiped', 'success');
+    const res = await api.delete('/items/wipe');
+    toast('Data wiped. A snapshot was saved first' + (res.snapshot ? '' : ' (failed!)'), res.snapshot ? 'success' : 'error');
     await refreshShared();
     navigate('dashboard');
   } catch(e) {
     toast(e.message, 'error');
     selectSettingsSection('data');
   }
+}
+
+// ── Trash ─────────────────────────────────────────────────────────────────────
+function _daysLeft(deletedAt, retention) {
+  const d = new Date(deletedAt.endsWith('Z') ? deletedAt : deletedAt + 'Z');
+  return Math.max(0, retention - Math.floor((Date.now() - d.getTime()) / 86400000));
+}
+
+async function loadTrash() {
+  const el = document.getElementById('trash-content');
+  if (!el) return;
+  try {
+    const t = await api.get('/items/trash');
+    const btn = document.getElementById('btn-empty-trash');
+    if (btn) btn.style.display = (t.items.length || t.documents.length) ? '' : 'none';
+    if (!t.items.length && !t.documents.length) {
+      el.innerHTML = `<div class="empty-state"><div class="empty-icon">🗑️</div><div class="empty-title">Trash is empty</div>
+        <div class="empty-text">Deleted items and documents stay here for ${t.retention_days} days before they're removed for good.</div></div>`;
+      return;
+    }
+    const itemRows = t.items.map(i => `
+      <div class="settings-item">
+        <span class="settings-item-icon">${i.thumb_path ? `<img src="/uploads/${i.thumb_path}" class="trash-thumb" alt="">` : '📦'}</span>
+        <span class="settings-item-name">${esc(i.name)}<div class="trash-meta">${_daysLeft(i.deleted_at, t.retention_days)} days left</div></span>
+        <div class="settings-item-actions always">
+          <button class="btn btn-primary btn-sm" onclick="restoreFromTrash('item', ${i.id})">Restore</button>
+          <button class="btn btn-danger btn-sm btn-icon" title="Delete forever" onclick="purgeFromTrash('item', ${i.id})">✕</button>
+        </div>
+      </div>`).join('');
+    const docRows = t.documents.map(d => `
+      <div class="settings-item">
+        <span class="settings-item-icon">📄</span>
+        <span class="settings-item-name">${esc(d.original_filename)}<div class="trash-meta">from ${esc(d.item_name)} · ${_daysLeft(d.deleted_at, t.retention_days)} days left</div></span>
+        <div class="settings-item-actions always">
+          <button class="btn btn-primary btn-sm" onclick="restoreFromTrash('doc', ${d.id}, ${d.item_id})">Restore</button>
+          <button class="btn btn-danger btn-sm btn-icon" title="Delete forever" onclick="purgeFromTrash('doc', ${d.id}, ${d.item_id})">✕</button>
+        </div>
+      </div>`).join('');
+    el.innerHTML = `
+      <div style="font-size:13px;color:var(--text-2);margin-bottom:12px">Items are removed for good after ${t.retention_days} days.</div>
+      ${t.items.length ? `<div class="settings-list" style="margin-bottom:16px">${itemRows}</div>` : ''}
+      ${t.documents.length ? `<div style="font-weight:600;margin:8px 0">Documents</div><div class="settings-list">${docRows}</div>` : ''}`;
+  } catch (e) {
+    el.innerHTML = `<div class="empty-state"><div class="empty-text">${esc(e.message)}</div></div>`;
+  }
+}
+
+async function restoreFromTrash(kind, id, itemId) {
+  try {
+    if (kind === 'item') await api.post(`/items/${id}/restore`);
+    else await api.post(`/items/${itemId}/documents/${id}/restore`);
+    toast('Restored', 'success');
+    loadTrash();
+    loadSidebarTree();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function purgeFromTrash(kind, id, itemId) {
+  if (!confirm('Delete this forever? This cannot be undone.')) return;
+  try {
+    if (kind === 'item') await api.delete(`/items/${id}/purge`);
+    else await api.delete(`/items/${itemId}/documents/${id}/purge`);
+    toast('Deleted forever', 'success');
+    loadTrash();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function emptyTrash() {
+  if (!confirm('Delete everything in the Trash forever? This cannot be undone.')) return;
+  try {
+    const r = await api.post('/items/trash/empty');
+    toast(`Deleted ${r.purged} thing(s) forever`, 'success');
+    loadTrash();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Snapshots ─────────────────────────────────────────────────────────────────
+const _SNAP_LABELS = {
+  'startup': 'App restart', 'daily': 'Daily', 'manual': 'Manual',
+  'before-wipe': 'Before wipe', 'before-import': 'Before import', 'pre-restore': 'Before a restore',
+};
+
+async function loadSnapshots() {
+  const el = document.getElementById('snapshot-list');
+  if (!el) return;
+  try {
+    const snaps = await api.get('/snapshots');
+    if (!snaps.length) { el.innerHTML = '<div style="color:var(--text-3);font-size:13px">No snapshots yet.</div>'; return; }
+    el.innerHTML = `<div class="settings-list snapshot-list">${snaps.map(s => {
+      const kind = s.reason.replace(/-\d+$/, '');
+      const when = new Date(s.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      return `
+        <div class="settings-item">
+          <span class="settings-item-name">${when}<div class="trash-meta">${_SNAP_LABELS[kind] || esc(kind)} · ${formatBytes(s.size)}</div></span>
+          <div class="settings-item-actions always">
+            <a class="btn btn-ghost btn-sm" href="/api/snapshots/${encodeURIComponent(s.name)}/download" title="Download">↓</a>
+            <button class="btn btn-ghost btn-sm" onclick="openRestoreSnapshot('${s.name}', '${when}')">Restore…</button>
+          </div>
+        </div>`;
+    }).join('')}</div>`;
+  } catch (e) {
+    el.innerHTML = `<div style="color:var(--text-3);font-size:13px">${esc(e.message)}</div>`;
+  }
+}
+
+async function takeSnapshotNow() {
+  try { await api.post('/snapshots'); toast('Snapshot saved', 'success'); loadSnapshots(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+
+function openRestoreSnapshot(name, when) {
+  openModal(`
+    <div class="modal-header">
+      <div class="modal-title">Restore snapshot</div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <p style="color:var(--text-1);font-weight:500">Go back to how things were on ${esc(when)}?</p>
+      <p style="color:var(--text-2);font-size:13px;margin:12px 0;">All items, locations, categories and tags will be replaced with that copy. Anything added since will disappear from the app. A snapshot of right now is saved first, so you can switch back.</p>
+      <div class="form-group" style="margin-top:20px;">
+        <label class="form-label">Type "RESTORE" to confirm</label>
+        <input type="text" id="restore-confirm-input" class="form-input" placeholder="RESTORE" autocomplete="off"
+          oninput="document.getElementById('btn-restore-confirm').disabled = (this.value !== 'RESTORE');" />
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" id="btn-restore-confirm" disabled onclick="submitRestoreSnapshot('${name}')">Restore</button>
+    </div>`);
+}
+
+async function submitRestoreSnapshot(name) {
+  try {
+    await api.post(`/snapshots/${encodeURIComponent(name)}/restore`, { confirm: 'RESTORE' });
+    closeModal();
+    toast('Snapshot restored', 'success');
+    await refreshShared();
+    await loadSidebarTree();
+    selectSettingsSection('data');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Bulk actions ──────────────────────────────────────────────────────────────
+function openBulkMoveModal() {
+  const ids = [...S.selected];
+  const locOptions = `<option value="">— No location —</option>` +
+    locationPathIndented(S.locations).map(l => `<option value="${l.id}">${'—'.repeat(l.depth)} ${esc(l.name)}</option>`).join('');
+  openModal(`
+    <div class="modal-header">
+      <div class="modal-title">Move ${ids.length} item${ids.length!==1?'s':''}</div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">New location</label>
+        <select id="bulk-move-loc" class="form-select">${locOptions}</select>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="submitBulkMove()">Move</button>
+    </div>`);
+}
+
+async function submitBulkMove() {
+  const ids = [...S.selected];
+  const locId = parseInt(document.getElementById('bulk-move-loc').value) || null;
+  try {
+    const r = await api.post('/items/bulk-move', { item_ids: ids, location_id: locId });
+    closeModal();
+    toast(`Moved ${r.updated} item(s)`, 'success');
+    await loadSidebarTree();
+    exitSelectMode();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function openBulkCategoryModal() {
+  const ids = [...S.selected];
+  const catOptions = S.categories.map(c => `<option value="${c.id}">${esc(c.icon||'')} ${esc(c.name)}</option>`).join('');
+  if (!catOptions) { toast('Add a category in Settings first', 'info'); return; }
+  openModal(`
+    <div class="modal-header">
+      <div class="modal-title">Set category for ${ids.length} item${ids.length!==1?'s':''}</div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label">Category</label>
+        <select id="bulk-cat" class="form-select">${catOptions}</select>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="submitBulkCategory()">Apply</button>
+    </div>`);
+}
+
+async function submitBulkCategory() {
+  const ids = [...S.selected];
+  try {
+    const r = await api.post('/categories/associate', { category_id: parseInt(document.getElementById('bulk-cat').value), item_ids: ids });
+    closeModal();
+    toast(`Updated ${r.updated} item(s)`, 'success');
+    exitSelectMode();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function bulkTrashSelected() {
+  const ids = [...S.selected];
+  if (!ids.length) return;
+  try {
+    const r = await api.post('/items/bulk-delete', { item_ids: ids });
+    toast(`${r.trashed} item(s) moved to Trash`, 'success', { label: 'Undo', fn: () => restoreItems(ids) });
+    await loadSidebarTree();
+    exitSelectMode();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── QR labels ─────────────────────────────────────────────────────────────────
+function _descendants(rootId) {
+  const kids = {};
+  S.locations.forEach(l => { (kids[l.parent_id] = kids[l.parent_id] || []).push(l); });
+  const out = [];
+  const walk = id => (kids[id] || []).sort((a, b) => a.name.localeCompare(b.name)).forEach(l => { out.push(l); walk(l.id); });
+  walk(rootId);
+  return out;
+}
+
+function _qrUrl(locId) {
+  const target = `${location.origin}/#/location/${locId}`;
+  return `/api/locations/${locId}/qr.svg?url=${encodeURIComponent(target)}`;
+}
+
+function openQrLabels(id) {
+  const loc = S.locations.find(l => l.id === id);
+  const subs = _descendants(id);
+  openModal(`
+    <div class="modal-header">
+      <div class="modal-title">🏷️ QR label</div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body" style="text-align:center">
+      <img src="${_qrUrl(id)}" alt="QR code" style="width:200px;height:200px;background:#fff;border-radius:8px;padding:6px" />
+      <div style="font-weight:600;margin-top:8px">${esc(loc ? loc.name : '')}</div>
+      <div style="font-size:12px;color:var(--text-3);margin-top:4px">${esc(locationPath(id))}</div>
+      <div style="font-size:13px;color:var(--text-2);margin-top:12px">Stick it on the bin or shelf. Scanning it with a phone opens this location.</div>
+      ${subs.length ? `<label style="display:flex;gap:8px;justify-content:center;align-items:center;margin-top:16px;font-size:13px;cursor:pointer">
+        <input type="checkbox" id="qr-include-subs" checked> Also print labels for the ${subs.length} location${subs.length!==1?'s':''} inside</label>` : ''}
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">Close</button>
+      <button class="btn btn-primary" onclick="printQrLabels(${id})">🖨️ Print</button>
+    </div>`);
+}
+
+function printQrLabels(id) {
+  const inc = document.getElementById('qr-include-subs');
+  const locs = [S.locations.find(l => l.id === id), ...(inc && inc.checked ? _descendants(id) : [])].filter(Boolean);
+  const labels = locs.map(l => `
+    <div class="label">
+      <img src="${_qrUrl(l.id)}" alt="">
+      <div class="name">${esc((l.icon || '') + ' ' + l.name)}</div>
+      <div class="path">${esc(locationPath(l.id))}</div>
+    </div>`).join('');
+  const w = window.open('', '_blank');
+  if (!w) { toast('Allow pop-ups to print labels', 'error'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><title>HomeAsset labels</title><style>
+    body{font-family:Inter,system-ui,sans-serif;margin:12mm}
+    .sheet{display:grid;grid-template-columns:repeat(auto-fill,60mm);gap:6mm}
+    .label{border:1px dashed #999;border-radius:3mm;padding:3mm;text-align:center;break-inside:avoid}
+    .label img{width:38mm;height:38mm}
+    .name{font-weight:700;font-size:12pt;margin-top:1mm}
+    .path{font-size:8pt;color:#555}
+    @media print{.hint{display:none}}
+  </style></head><body><p class="hint">Print, cut along the dashed lines, and stick on the bin or shelf.</p>
+  <div class="sheet">${labels}</div>
+  <script>Promise.all([...document.images].map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r}))).then(()=>print())<\/script>
+  </body></html>`);
+  w.document.close();
 }

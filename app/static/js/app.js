@@ -10,11 +10,14 @@ const S = {
   categories: [],
   tags: [],
   sidebarExpandedIds: new Set(),
+  selectMode: false,      // bulk-select on item grids
+  selected: new Set(),
+  navSeq: 0,              // bumps on every navigate(); stale renders are dropped
 };
 
 // ── API helpers ────────────────────────────────────────────────────────────
 const api = {
-  async _fetch(method, path, body) {
+  async _fetch(method, path, body, withTotal = false) {
     const url = '/api' + path;
     const opts = { method, headers: {} };
     if (body !== undefined && !(body instanceof FormData)) {
@@ -29,9 +32,12 @@ const api = {
       throw new Error(err.detail || res.statusText);
     }
     if (res.status === 204) return null;
-    return res.json();
+    const data = await res.json();
+    if (withTotal) return { data, total: parseInt(res.headers.get('X-Total-Count') || data.length, 10) };
+    return data;
   },
   get:    (p)      => api._fetch('GET', p),
+  getPage:(p)      => api._fetch('GET', p, undefined, true),  // -> {data, total}
   post:   (p, b)   => api._fetch('POST', p, b),
   put:    (p, b)   => api._fetch('PUT', p, b),
   delete: (p)      => api._fetch('DELETE', p),
@@ -39,20 +45,33 @@ const api = {
 };
 
 // ── Toast ──────────────────────────────────────────────────────────────────
-function toast(msg, type = 'info') {
+// action: optional { label, fn } shows a button (e.g. Undo) and keeps the toast up longer
+function toast(msg, type = 'info', action = null) {
   const icons = { success: '✅', error: '❌', info: 'ℹ️' };
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<span>${icons[type]}</span><span>${msg}</span>`;
-  document.getElementById('toast-container').appendChild(el);
-  setTimeout(() => {
+  el.innerHTML = `<span>${icons[type]}</span><span>${esc(msg)}</span>`;
+  const dismiss = () => {
+    if (!el.isConnected) return;
     el.style.animation = 'toast-out 0.3s ease forwards';
     setTimeout(() => el.remove(), 300);
-  }, 3000);
+  };
+  if (action) {
+    const btn = document.createElement('button');
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.onclick = async () => { btn.disabled = true; dismiss(); await action.fn(); };
+    el.appendChild(btn);
+  }
+  document.getElementById('toast-container').appendChild(el);
+  setTimeout(dismiss, action ? 8000 : 3000);
 }
 
 // ── Modal ──────────────────────────────────────────────────────────────────
-function openModal(html, wide = false) {
+// sticky: clicking outside won't close it (use for forms, so typing isn't lost)
+let _modalSticky = false;
+function openModal(html, wide = false, sticky = false) {
+  _modalSticky = sticky;
   const mc = document.getElementById('modal-container');
   mc.className = wide ? 'modal modal-wide' : 'modal';
   document.getElementById('modal-content').innerHTML = html;
@@ -63,7 +82,9 @@ function closeModal() {
   document.getElementById('modal-content').innerHTML = '';
 }
 function handleOverlayClick(e) {
-  if (e.target === document.getElementById('modal-overlay')) closeModal();
+  if (e.target !== document.getElementById('modal-overlay')) return;
+  if (_modalSticky) { toast('Use Cancel or × to close this form', 'info'); return; }
+  closeModal();
 }
 
 // ── Sidebar ────────────────────────────────────────────────────────────────
@@ -153,9 +174,41 @@ function setActiveNav(route) {
   if (el) el.classList.add('active');
 }
 
+// Routes with a simple param are mirrored in the URL (#/location/5) so the
+// back button, bookmarks and QR labels work.
+function routeToHash(route, param) {
+  if (route === 'location' && param) return `#/location/${param}`;
+  if (route === 'search' && param) return `#/search/${encodeURIComponent(param)}`;
+  if (['locations', 'items', 'search', 'settings'].includes(route)) return `#/${route}`;
+  return '#/';
+}
+function hashToRoute() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  const r = parts[0] || 'dashboard';
+  if (r === 'location' && /^\d+$/.test(parts[1] || '')) return ['location', parseInt(parts[1], 10)];
+  if (r === 'search') return ['search', decodeURIComponent(parts.slice(1).join('/'))];
+  if (['locations', 'items', 'settings', 'dashboard'].includes(r)) return [r, null];
+  return ['dashboard', null];
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || _modalSticky) return;
+  if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
+});
+
+window.addEventListener('hashchange', () => {
+  const [r, p] = hashToRoute();
+  if (!_modalSticky) closeModal();
+  if (location.hash !== routeToHash(S.route, S.routeParam)) navigate(r, p);
+});
+
 async function navigate(route, param = null) {
+  const sameRoute = route === S.route;
+  if (!sameRoute || param !== S.routeParam) exitSelectMode(false);
   S.route = route;
   S.routeParam = param;
+  S.navSeq++;
+  const h = routeToHash(route, typeof param === 'object' ? null : param);
+  if (location.hash !== h) history[sameRoute ? 'replaceState' : 'pushState'](null, '', h);
   setActiveNav(route);
   highlightSidebarLocation();
   closeSidebar();
@@ -256,9 +309,12 @@ function locationPathIndented(flat) {
 
 // ── Item card HTML ─────────────────────────────────────────────────────────
 function itemCardHtml(item) {
-  const imgHtml = item.image_path
-    ? `<div class="item-card-img"><img src="/uploads/${item.image_path}" alt="${esc(item.name)}" loading="lazy" /></div>`
+  const src = item.thumb_path || item.image_path;
+  const imgHtml = src
+    ? `<div class="item-card-img"><img src="/uploads/${src}" alt="${esc(item.name)}" loading="lazy" decoding="async"
+         onerror="if(!this.dataset.f){this.dataset.f=1;this.src='/uploads/${item.image_path}'}" /></div>`
     : `<div class="item-card-img">📦</div>`;
+  const sel = S.selected.has(item.id);
   const locPath = locationPath(item.location_id);
   const catBadge = item.category
     ? `<span class="badge badge-cat" style="background:${item.category.color||'#6366f1'}22;color:${item.category.color||'#6366f1'}">${esc(item.category.icon||'')} ${esc(item.category.name)}</span>`
@@ -266,7 +322,8 @@ function itemCardHtml(item) {
   const tagHtml = (item.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t.name)}</span>`).join('');
   const more = item.tags && item.tags.length > 3 ? `<span class="tag">+${item.tags.length-3}</span>` : '';
   return `
-    <div class="item-card" onclick="openItemDetail(${item.id})">
+    <div class="item-card ${sel ? 'selected' : ''}" data-item-id="${item.id}" onclick="onItemCardClick(event, ${item.id})">
+      ${S.selectMode ? `<div class="item-card-check">${sel ? '✓' : ''}</div>` : ''}
       ${imgHtml}
       <div class="item-card-body">
         <div class="item-card-name">${esc(item.name)}</div>
@@ -280,8 +337,65 @@ function itemCardHtml(item) {
     </div>`;
 }
 
+function onItemCardClick(e, id) {
+  if (!S.selectMode) { openItemDetail(id); return; }
+  if (S.selected.has(id)) S.selected.delete(id); else S.selected.add(id);
+  const card = e.currentTarget;
+  const on = S.selected.has(id);
+  card.classList.toggle('selected', on);
+  const chk = card.querySelector('.item-card-check');
+  if (chk) chk.textContent = on ? '✓' : '';
+  renderBulkBar();
+}
+
+// ── Bulk select ────────────────────────────────────────────────────────────
+function enterSelectMode() {
+  S.selectMode = true;
+  S.selected.clear();
+  navigate(S.route, S.routeParam);
+}
+function exitSelectMode(rerender = true) {
+  if (!S.selectMode) return;
+  S.selectMode = false;
+  S.selected.clear();
+  renderBulkBar();
+  if (rerender) navigate(S.route, S.routeParam);
+}
+function selectAllVisible() {
+  document.querySelectorAll('.item-card[data-item-id]').forEach(c => {
+    S.selected.add(parseInt(c.dataset.itemId, 10));
+    c.classList.add('selected');
+    const chk = c.querySelector('.item-card-check'); if (chk) chk.textContent = '✓';
+  });
+  renderBulkBar();
+}
+function selectButtonHtml() {
+  return S.selectMode
+    ? `<button class="btn btn-ghost btn-sm" onclick="selectAllVisible()">Select all</button>
+       <button class="btn btn-ghost btn-sm" onclick="exitSelectMode()">Done</button>`
+    : `<button class="btn btn-ghost btn-sm" onclick="enterSelectMode()">☑️ Select</button>`;
+}
+function renderBulkBar() {
+  let bar = document.getElementById('bulk-bar');
+  if (!S.selectMode) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'bulk-bar';
+    bar.className = 'bulk-bar';
+    document.body.appendChild(bar);
+  }
+  const n = S.selected.size;
+  bar.innerHTML = `
+    <span class="bulk-count">${n} selected</span>
+    <button class="btn btn-primary btn-sm" ${n ? '' : 'disabled'} onclick="openBulkMoveModal()">📍 Move</button>
+    <button class="btn btn-ghost btn-sm" ${n ? '' : 'disabled'} onclick="openBulkCategoryModal()">🏷️ Category</button>
+    <button class="btn btn-danger btn-sm" ${n ? '' : 'disabled'} onclick="bulkTrashSelected()">🗑️ Trash</button>
+    <button class="btn btn-ghost btn-sm" onclick="exitSelectMode()">Cancel</button>`;
+}
+
 // ── Dashboard ──────────────────────────────────────────────────────────────
 async function renderDashboard() {
+  const seq = S.navSeq;  // ignore this render if the user has navigated away
   const [statsRes] = await Promise.allSettled([
     api.get('/stats'),
   ]);
@@ -308,8 +422,14 @@ async function renderDashboard() {
         </div>`).join('')}</div>`
     : `<div class="empty-state"><div class="empty-icon">🏷️</div><div class="empty-title">No categories found</div><div class="empty-text">Add your first category in settings.</div></div>`;
 
+  const trashNote = stats.trash_count
+    ? `<div class="trash-note" onclick="window._settingsSection='trash';navigate('settings')">🗑️ ${stats.trash_count} item${stats.trash_count!==1?'s':''} in the Trash — tap to review</div>`
+    : '';
+
+  if (seq !== S.navSeq) return;
   document.getElementById('main-content').innerHTML = `
     <div class="stats-row">${statCards}</div>
+    ${trashNote}
     <div class="section" style="margin-top:24px">
       <div class="section-header">
         <div class="section-title">Categories</div>
@@ -320,28 +440,23 @@ async function renderDashboard() {
 }
 
 // ── Theme ──────────────────────────────────────────────────────────────────
+function currentTheme() {
+  try { return localStorage.getItem('homeasset_theme') || 'indigo'; } catch { return 'indigo'; }
+}
 function changeTheme(themeName) {
-  if (themeName === 'indigo') {
-    document.documentElement.removeAttribute('data-theme');
-  } else {
-    document.documentElement.setAttribute('data-theme', themeName);
-  }
-  localStorage.setItem('homeasset_theme', themeName);
+  if (themeName === 'indigo') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', themeName);
+  try { localStorage.setItem('homeasset_theme', themeName); } catch {}
 }
-
-function loadTheme() {
-  const savedTheme = localStorage.getItem('homeasset_theme') || 'indigo';
-  const select = document.getElementById('theme-selector');
-  if (select) select.value = savedTheme;
-  changeTheme(savedTheme);
-}
+function loadTheme() { changeTheme(currentTheme()); }
 
 // ── Init ───────────────────────────────────────────────────────────────────
 async function init() {
   loadTheme();
   await refreshShared();
   loadSidebarTree();
-  navigate('dashboard');
+  const [r, p] = hashToRoute();
+  navigate(r, p);
 }
 
 window.addEventListener('DOMContentLoaded', init);
